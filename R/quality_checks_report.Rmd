@@ -1,0 +1,389 @@
+---
+title: "Quality-check report"
+subtitle: "`r run_info$run_tag`"
+output:
+  html_document:
+    self_contained: true
+    mathjax: null
+    theme: flatly
+    toc: true
+    toc_depth: 2
+---
+
+<!--
+  Template of the QC report. It is rendered at the end of R/quality_checks.R,
+  which passes the results (qc, qc_summary, run_info, thresholds, icon, section_names).
+  Do not knit this file on its own: it needs the results of quality_checks.R.
+  Layout: run checked, summary table, one section per group of checks, appendix.
+-->
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(dplyr)
+
+# Long column titles are split over several lines (at most ~22 characters per line),
+# so wide tables stay readable. A placeholder is used for the line break because
+# kable escapes HTML; it is turned into <br> after the table is built.
+wrap_title <- function(x, width = 22) {
+  sapply(x, function(t) paste(strwrap(t, width = width), collapse = "@@BR@@"), USE.NAMES = FALSE)
+}
+# Short HTML table, without row names
+html_table <- function(df, digits = 1) {
+  df <- df %>% mutate(across(where(is.numeric), ~ round(.x, digits)))
+  names(df) <- wrap_title(names(df))
+  out <- knitr::kable(df, format = "html", table.attr = 'class="table table-condensed qc-table"',
+                      row.names = FALSE, escape = TRUE)
+  knitr::asis_output(gsub("@@BR@@", "<br>", out, fixed = TRUE))
+}
+badge <- function(status) sprintf('<span class="qc-badge %s">%s %s</span>', tolower(status), icon[[status]], status)
+section_label <- function(s) sprintf("Section %s: %s", s, section_names[[as.character(s)]])
+
+# Maps: copied next to this file (a temporary folder) and referenced by name; pandoc
+# then embeds them in the HTML, so the report is a single file.
+# Maps are shown at half width, except the net-change map (full width).
+embed_map <- function(f, size = "half") {
+  file.copy(f, basename(f), overwrite = TRUE)
+  sprintf('<img class="map %s" src="%s" alt="%s">\n\n', size, basename(f), basename(f))
+}
+
+# Value of a threshold, to quote it in the explanations (e.g. thr("tol_stock_pct"))
+thr <- function(name) thresholds$value[thresholds$setting == name]
+
+# "How to read" line placed under tables and maps
+read_note <- function(text) sprintf('<p class="read-note"><b>How to read:</b> %s</p>\n\n', text)
+
+# One short sentence per check, used when the check is OK (followed by its key number)
+ok_text <- c(
+  "1a" = "The map covers about the same land area as FABLE-C",
+  "1b" = "The satellite land-cover map already matches the FABLE-C national class shares well, so little of it was reclassified",
+  "1c" = "Almost no land was left out of the model",
+  "1d" = "Every projected change was seen in enough cells historically, so its location is guided by spatial data",
+  "2a" = "No cell has a negative area of any class",
+  "2b" = "Every cell keeps the same total area in every period",
+  "2c" = "The model starts exactly from the harmonised start map",
+  "2d" = "Each period starts exactly where the previous one ended",
+  "3a" = "Land totals per class match FABLE-C in every year",
+  "3b" = "Every FABLE-C change is placed on the map",
+  "3c" = "No forbidden transition, neither in the FABLE-C input nor on the map",
+  "3d" = "No class runs out in any cell",
+  "4a" = "Change is spread over many cells, not packed into a few",
+  "4b" = "No cell changes much more than its neighbours",
+  "4c" = "Border cells change like interior cells",
+  "4d" = "No cell converts too much of its land in a single period",
+  "4e" = "FABLE-C never converts the same pair of classes in both directions")
+
+# Passed checks whose table is still shown under their line (useful to read the net-change map)
+ok_tables <- c("4a", "4c")
+# Passed checks whose map is moved to the appendix
+ok_map_pointer <- c("1b" = "map in the appendix", "4d" = "speed map in the appendix")
+
+# How to read the table shown with each check (by check id)
+table_notes <- c(
+  "1b" = "one row per FABLE-C class. Compare the two 'share' columns: harmonisation closes the gap between them. The higher the '% of this area that was another class on the satellite map', the less the starting location of that class reflects what the satellite saw. Above about 50%, the class mostly starts where the satellite saw the class in the last column.",
+  "1c" = "each row is a cell left out of the model, with the land it holds and the input layers that have no value there. Border cells cut by the country outline are often too small to receive a value in every layer.",
+  "1d" = sprintf("each row is a projected change with weak support. The fewer 'historical cells' (below %s), the less the model knows where this change is likely. 'coefficients all 0' = TRUE means its location is not guided by spatial data at all.", thr("min_hist_cells")),
+  "3a" = sprintf("one row per class and one column per year. Each value is the gap in %% = (land of that class on the map &minus; land of that class in FABLE-C) &divide; land of that class in FABLE-C &times; 100. Example: +10 means the map has 10%% more of that class than FABLE-C that year; &minus;10 means 10%% less. Values within &plusmn;%s%% are fine. A gap that appears in one year and then grows shows conversions missing from that year on, adding up over time (see check 3b).", thr("tol_stock_pct")),
+  "3b" = "each row is one transition in one period where the map differs from FABLE-C. 'gap' = map &minus; FABLE-C target, in thousand ha: a negative gap is the part of the FABLE-C change that could not be placed on the map. 'gap in % of the target' = gap &divide; FABLE-C target &times; 100: &minus;100 means none of the change was placed. It is empty when the target is 0.",
+  "3c" = "each row is a forbidden transition. 'FABLE-C input' rows are removed by the package before downscaling, so they are missing from the map. 'map' rows were allocated on the map and should never exist.",
+  "4a" = sprintf("if change were spread evenly, the top 5%% of cells would hold about 5%% of it. The higher '%% in top 5%% of cells' and the fewer 'cells holding half of the change', the more the change is packed into a few places. A class is flagged above %s%%.", thr("top_share_max")),
+  "4b" = sprintf("each row is a flagged cell: compare its change with its neighbours' median. '%% of a full cell' shows how much land the cell holds; cells smaller than %s%% of a full cell are not assessed, so every row is a cell with a meaningful amount of land.", thr("min_cell_share")),
+  "4c" = sprintf("average change (%% of cell area) in border cells (fewer than 8 neighbours) and interior cells; cells smaller than %s%% of a full cell are not included. A ratio close to 1 means border and interior cells change alike. A class is flagged when the ratio is above %s and border cells change by more than %s%% of their area on average.",
+                 thr("min_cell_share"), thr("edge_ratio_max"), thr("min_mean_change")),
+  "4d" = sprintf("each row is a cell that converts a large share of its land in one period, with the main change. '%% of a full cell' shows how much land the cell holds; cells smaller than %s%% of a full cell are not assessed.", thr("min_cell_share")),
+  "4e" = "one row per pair of classes that FABLE-C converts in both directions. The first columns give the national FABLE-C areas and periods; the last two show how many cells convert land both ways on the map and how much. This area can be at most the smaller of the two FABLE-C directions.")
+
+# How to read each kind of map (recognised from its file name)
+max_year <- sub(".*-", "", run_info$periods_label)
+map_note <- function(f) {
+  if (grepl("_QC_1b_", f)) {
+    "the darker the cell, the larger the share of its starting land that was reclassified to match FABLE-C. Each satellite class is reclassified by the same % in every cell, so the map shows where the classes that were reclassified most (e.g. those with no FABLE-C equivalent, such as water and bare land) are located. In dark cells, the start map (and everything built on it) reflects harmonisation more than the satellite observation; grey = no data."
+  } else if (grepl("_QC_1d_", f)) {
+    "coloured cells received this change, summed over all periods (yellow = most area converted, dark purple = little); grey cells received none. Ask whether these locations are plausible for this change in the country."
+  } else if (grepl("_QC_4d_", f)) {
+    sprintf("each cell shows the largest share of its land converted in any single period; darker = faster change. Cells outlined in black exceed the %s%% limit. Medium-grey cells are smaller than %s%% of a full cell and are not assessed. Pale maps are normal: most cells change by a few %% per period.",
+            thr("max_period_change"), thr("min_cell_share"))
+  } else {
+    sprintf("one panel per land class. Blue cells gained land of that class and red cells lost it, between the start map and %s, as %% of the cell area; very pale = little change. Medium-grey cells are smaller than %s%% of a full cell (slivers along the border or coast) and are not assessed. Black outlines mark the isolated extreme cells of check 4b.",
+            max_year, thr("min_cell_share"))
+  }
+}
+
+# A map with its "How to read" line and its file name. A map already shown is not repeated.
+shown_figures <- character()
+show_map <- function(f, size = "half") {
+  if (f %in% shown_figures) {
+    cat("*See the map above:* ", basename(f), "\n\n", sep = "")
+  } else if (file.exists(f)) {
+    cat(embed_map(f, size))
+    cat(read_note(map_note(f)))
+    cat('<p class="small">Map file: ', basename(f), '</p>\n\n', sep = "")
+    shown_figures <<- c(shown_figures, f)
+  }
+}
+
+# Table of a result with its "How to read" line, then (optionally) its maps
+shown_tables <- character()
+show_table <- function(x) {
+  s <- x$summary
+  if (!is.null(x$report_table)) {
+    cat(html_table(x$report_table), "\n\n")
+    if (s$check_id %in% names(table_notes)) cat(read_note(table_notes[[s$check_id]]))
+    shown_tables <<- c(shown_tables, s$check_id)
+  }
+}
+show_table_and_maps <- function(x) {
+  show_table(x)
+  for (f in x$figures) show_map(f)
+}
+
+# One check, displayed according to its status
+show_check <- function(x) {
+  s <- x$summary
+  if (s$status == "OK") {
+    # OK: one line (plain sentence + key number), with a green bar
+    sentence <- if (s$check_id %in% names(ok_text)) ok_text[[s$check_id]] else s$title
+    pointer <- if (s$check_id %in% names(ok_map_pointer) && length(x$figures) > 0)
+      sprintf(' <span class="small">(%s)</span>', ok_map_pointer[[s$check_id]]) else ""
+    cat(sprintf('\n\n::: {.finding .ok}\n\n%s <b>%s</b> %s: %s.%s\n\n',
+                badge("OK"), s$check_id, sentence, s$key_number, pointer))
+    if (s$check_id %in% ok_tables) show_table(x)
+    cat(":::\n\n")
+  } else if (s$status == "INFO") {
+    # INFO: title, message, key number, table and maps
+    cat(sprintf('\n\n::: {.finding .info}\n\n**%s %s &ndash; %s**\n\n%s\n\n<span class="small">%s</span>\n\n',
+                badge("INFO"), s$check_id, s$title, s$message, s$key_number))
+    show_table_and_maps(x)
+    cat(":::\n\n")
+  } else {
+    # CHECK and FAIL: same layout, the colour shows the severity.
+    # The message already contains the key number and its limit.
+    cat(sprintf('\n\n::: {.finding .%s}\n\n', tolower(s$status)))
+    cat(sprintf("### %s %s &ndash; %s\n\n", badge(s$status), s$check_id, s$title))
+    cat("**What was found.** ", s$message, "\n\n", sep = "")
+    if (!is.na(s$where)) cat("**Where.** ", s$where, "\n\n", sep = "")
+    if (!is.na(s$why))   cat("**Why it matters.** ", s$why, "\n\n", sep = "")
+    if (!is.na(s$action)) cat("**What to do.** ", s$action, "\n\n", sep = "")
+    show_table_and_maps(x)
+    cat(":::\n\n")
+  }
+}
+
+# All checks of one section, in the order of their ids
+show_section <- function(sec) {
+  for (x in qc[qc_summary$section == sec]) show_check(x)
+}
+
+# Status of each check, by id (e.g. st[["3a"]])
+st <- setNames(qc_summary$status, qc_summary$check_id)
+```
+
+```{css}
+.qc-badge { display: inline-block; padding: 1px 9px; border-radius: 10px; font-weight: 600; font-size: 0.85em; white-space: nowrap; }
+.qc-badge.ok    { background: #e3f4e8; color: #1e6b34; }
+.qc-badge.check { background: #fff1dc; color: #8a4b00; }
+.qc-badge.fail  { background: #fde4e1; color: #a11d12; }
+.qc-badge.info  { background: #e4eefb; color: #1d4f91; }
+.finding { border-left: 5px solid #ccc; padding: 2px 16px; margin: 22px 0; }
+.finding.fail  { border-color: #d73027; }
+.finding.check { border-color: #f39c12; }
+.finding.info  { border-color: #4a7fc1; }
+.finding.ok    { border-left: 3px solid #4caf6a; margin: 10px 0; padding: 0 12px; }
+.finding.ok p  { margin: 4px 0; }
+img.map { border: 1px solid #eee; margin: 8px 0; }
+img.map.half { width: 50%; min-width: 320px; max-width: 100%; }
+img.map.full { width: 100%; }
+details > summary { cursor: pointer; font-weight: 600; margin: 8px 0; }
+.qc-table { width: auto; font-size: 0.9em; }
+.qc-table th { vertical-align: bottom !important; }
+table.summary-table td { vertical-align: middle; }
+table.summary-table tr.sec-row td { font-weight: 600; background: #eef1f3; }
+.small { color: #666; font-size: 0.9em; }
+.read-note { color: #444; font-size: 0.9em; background: #f7f7f7; border-left: 3px solid #bbb;
+             padding: 4px 10px; margin: 2px 0 18px; }
+```
+
+## Run checked
+
+```{r header}
+info <- tibble::tribble(
+  ~Item,                     ~Value,
+  "Run",                     run_info$run_tag,
+  "Config file",             run_info$config_file,
+  "Country",                 run_info$country,
+  "Pathway",                 run_info$pathway,
+  "Start map",               run_info$start_map_source,
+  "Projection periods",      paste0(run_info$periods_label, " (every ", run_info$time_step, " years)"),
+  "Run outputs saved on",    run_info$run_date,
+  "Report created on",       run_info$report_date)
+html_table(info)
+```
+
+```{r header-note, results = "asis"}
+cat(read_note("this identifies the run that was checked. Make sure the run tag, pathway and start map are those of the results you are about to use or report."))
+```
+
+<details><summary>Thresholds used (set in the USER SETTINGS of R/quality_checks.R)</summary>
+
+```{r thresholds}
+html_table(thresholds, digits = 6)
+```
+
+```{r thresholds-note, results = "asis"}
+cat(read_note("each value is the limit beyond which a check raises a flag. A smaller value makes the check stricter. The column 'meaning' starts with the checks that use it. To change one, edit it in the USER SETTINGS block of R/quality_checks.R and run the script again."))
+```
+
+</details>
+
+## Summary at a glance
+
+The quality-check script runs a series of tests on the spatially explicit land-use maps and transitions produced by the downscaling. They check that the maps are built on sound inputs, keep land balanced, reproduce the FABLE-C pathway and look plausible, to help you interpret the outputs. Each section of this report details one group of tests.
+
+```{r summary-table, results = "asis"}
+# A grey row per section, then one row per check: id and title, status, key result.
+# The result is kept short here: limits, tolerances, cells not assessed and the
+# details of cells left out are removed (they stay in the sections below).
+short_result <- function(x) {
+  x <- gsub("\\s*\\(limit [^)]*\\)", "", x)                       # "(limit 25%)"
+  x <- gsub(";\\s*(limit|tolerance) [^;]*", "", x)                 # "; limit 50%", "; tolerance 1%"
+  x <- gsub(";\\s*\\d+ cells smaller than [^;]*not assessed", "", x) # "; 92 cells smaller than ... not assessed"
+  x <- gsub(";\\s*(all border cells|a border cell|\\d+ of them border cells).*$", "", x)  # 1c details
+  x
+}
+rows <- character()
+for (sec in unique(qc_summary$section)) {
+  rows <- c(rows, sprintf('<tr class="sec-row"><td colspan="3">%s</td></tr>', section_label(sec)))
+  checks <- qc_summary %>% filter(section == sec)
+  for (i in seq_len(nrow(checks))) {
+    rows <- c(rows, sprintf('<tr><td><b>%s</b> %s</td><td>%s</td><td>%s</td></tr>',
+                            checks$check_id[i], checks$title[i], badge(checks$status[i]),
+                            htmltools::htmlEscape(short_result(checks$key_number[i]))))
+  }
+}
+cat('<table class="table table-condensed qc-table summary-table">',
+    '<thead><tr><th>Check</th><th>Status</th><th>Result</th></tr></thead><tbody>',
+    paste(rows, collapse = "\n"), '</tbody></table>\n\n', sep = "\n")
+```
+
+<p class="small">
+`r badge("FAIL")` a rule is broken and must be fixed or reported.
+`r badge("CHECK")` plausible but unusual: a person should look.
+`r badge("OK")` passed, nothing to do.
+`r badge("INFO")` context, not a problem.
+</p>
+
+## Section 1: `r section_names[["1"]]`
+
+```{r section1, results = "asis"}
+show_section(1)
+```
+
+## Section 2: `r section_names[["2"]]`
+
+```{r section2, results = "asis"}
+show_section(2)
+```
+
+## Section 3: `r section_names[["3"]]`
+
+```{r section3, results = "asis"}
+show_section(3)
+```
+
+## Section 4: `r section_names[["4"]]`
+
+```{r section4, results = "asis"}
+# The net-change map comes first, full width: checks 4a-4c describe it
+net_map <- unique(c(qc$concentration$figures, qc$isolated$figures, qc$edge$figures))
+if (length(net_map) > 0 && file.exists(net_map[1])) {
+  cat(sprintf("**Please review the map showing where each land class gains or loses land by %s.** Look for patterns that seem implausible for the country.\n\n", max_year))
+  show_map(net_map[1], "full")
+}
+show_section(4)
+```
+
+## Appendix: detailed tables and maps
+
+### Section 1: `r section_names[["1"]]`
+
+#### 1a &ndash; Conversion pressure
+
+<p class="small">Share of each class converted by the final year, on the map and in FABLE-C. Map shares should equal FABLE-C shares (harmonisation); converted % is higher on the map when the map is smaller than FABLE-C.</p>
+
+```{r a-1a, results = "asis"}
+cat(html_table(qc$area$details$pressure %>%
+  transmute(class = lu, `map start (1000 ha)` = start, `FABLE-C start (1000 ha)` = fable_start,
+            `% of map` = map_share, `% of FABLE-C` = fable_share,
+            `converted by final year (1000 ha)` = converted,
+            `% converted, map` = pct_map, `% converted, FABLE-C` = pct_fable)))
+cat(read_note("'% of map' and '% of FABLE-C' should be equal: a difference points to a harmonisation problem. Then compare the two '% converted' columns: when the map value is clearly higher, the class is under more pressure on the map than in FABLE-C and may run out in some cells (see checks 3b and 3d). A value close to 100% means almost all of that class is converted by the final year."))
+```
+
+#### 1b &ndash; Harmonisation: satellite classes reclassified into FABLE-C classes
+
+<p class="small">For each class of the satellite map, the % of its land reclassified into another class to match FABLE-C. The same % applies in every cell.</p>
+
+```{r a-1b, results = "asis"}
+reclass <- qc$harmonisation$details$reclass
+if (is.null(reclass) || nrow(reclass) == 0) {
+  cat("Not available for this run (check 1b was not computed or nothing was reclassified).\n\n")
+} else {
+  cat(html_table(reclass %>%
+    arrange(lu.from, desc(pct_of_class)) %>%
+    transmute(`satellite class` = lu.from, `becomes (FABLE-C class)` = lu.to,
+              `% of the satellite class` = pct_of_class, `area (1000 ha)` = area)))
+  cat(read_note("read each row as: in every cell, this % of the satellite class becomes the FABLE-C class. Large % mean the satellite map and FABLE-C disagree strongly on that class. A satellite class that does not exist in FABLE-C (e.g. 'other') is entirely spread over the FABLE-C classes."))
+}
+# Map of 1b when it is not shown in Section 1
+if (st[["1b"]] == "OK") for (f in qc$harmonisation$figures) show_map(f)
+```
+
+```{r a-1c, results = "asis"}
+if (!is.null(qc$left_out$report_table)) {
+  cat("#### 1c &ndash; Cells left out of the model\n\n")
+  cat(html_table(qc$left_out$report_table))
+  cat(read_note(table_notes[["1c"]]))
+}
+```
+
+#### 1d &ndash; Historical support of each projected change
+
+<p class="small">A change is weakly supported when it was seen in fewer than `r thr("min_hist_cells")` cells historically or when all its model coefficients are 0.</p>
+
+```{r a-1d, results = "asis"}
+cat(html_table(qc$support$details$support %>%
+  transmute(from = lu.from, to = lu.to, `projected (1000 ha)` = projected,
+            `historical cells` = hist_cells, `coefficients all 0` = neutral, `weak support` = weak)))
+cat(read_note("one row per change used by the pathway. Rows with 'weak support' = TRUE are those listed under check 1d: their location on the map is not guided by spatial data. Pay most attention to weak rows with a large 'projected' area or a high-emission change such as forest loss."))
+```
+
+### Section 3: `r section_names[["3"]]`
+
+#### 3a &ndash; Land totals: gap per class and year
+
+```{r a-3a, results = "asis"}
+if ("3a" %in% shown_tables) {
+  cat("Shown above under check 3a.\n\n")
+} else {
+  cat(sprintf('<p class="small">Gap in %% = (land of the class on the map &minus; land of the class in FABLE-C) &divide; land of the class in FABLE-C &times; 100. Close to 0 = fine; tolerance &plusmn;%s%%.</p>\n\n', thr("tol_stock_pct")))
+  cat(html_table(qc$totals$details$gap_table %>% rename(class = lu)))
+  cat(read_note("0 means the map has exactly the land FABLE-C expects. A negative value means less land in that class on the map than in FABLE-C; a positive value means more. When conversions are not placed on the map, the origin class usually shows a positive gap and the destination class a negative one, from the year the problem starts."))
+}
+```
+
+#### 3d &ndash; Class depletion
+
+<p class="small">Number of cells where a class present at the start has run out, per period.</p>
+
+```{r a-3d, results = "asis"}
+cat(html_table(qc$depletion$details$depletion_table %>% rename(class = lu)))
+cat(read_note("0 everywhere means no class has run out in any cell. Numbers that appear or rise over time show a class being used up in some cells. Compare them with the years of the gaps in check 3b: if a class runs out in many cells in those years, the missing conversions are likely due to the class being used up where the model prefers to convert."))
+```
+
+```{r a-4d, results = "asis"}
+if (st[["4d"]] == "OK" && length(qc$speed$figures) > 0) {
+  cat("### Section 4: ", section_names[["4"]], "\n\n#### 4d &ndash; Speed map\n\n", sep = "")
+  for (f in qc$speed$figures) show_map(f)
+}
+```
+
+<p class="small">Generated by R/quality_checks.R. See docu/quality_checks.md for how to read each check.</p>
