@@ -125,7 +125,8 @@ results <- fdr_run_downscaling(
   priors       = priors,
   mnl_niter    = cfg$mnl_niter,
   mnl_nburn    = cfg$mnl_nburn,
-  EF_LUC       = inputs$EF_LUC
+  EF_LUC       = inputs$EF_LUC,
+  Carbon_LUC   = inputs$Carbon_LUC
 )
 
 # (9) Save outputs (consistent naming)

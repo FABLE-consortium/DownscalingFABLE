@@ -37,27 +37,43 @@ library(FABLEDownscalR)
 # 1. User settings
 # ------------------------------------------------------------
 
-country <- "IND"
+country <- "UZB"
 
+# Pathways to compare. With a single land-cover class (see LU below) they are
+# shown side by side, one map per pathway, in this order (left to right).
 pathways <- c(
   "CurrentTrends",
-  "NationalCommitments"#,
-  #"GlobalSustainability"
+  "MitigationOptions"
 )
 
-start_map_source <- "HILDA"
+start_map_source <- "ESACCI"
+
+# Runs to use. By default (NULL) the most recent run of each pathway is used.
+# To use specific runs, give their full tag for each pathway, e.g. the runs
+# behind the report maps:
+# run_tags <- c(
+#   CurrentTrends     = "260915_UZB_CurrentTrends_ESACCI",
+#   MitigationOptions = "260920_UZB_MitigationOptions_ESACCI"
+# )
+# run_tags <- NULL
+
+run_tags <- c(
+  CurrentTrends     = "261218_UZB_CurrentTrends_ESACCI",
+  MitigationOptions = "261218_UZB_MitigationOptions_ESACCI"
+)
+# run_tags <- NULL
 
 start_year <- 2020
 end_year   <- 2050
 
 
-# Land-cover classes to display
+# Land-cover classes to display.
+# One class (e.g. "newforest") gives one map per pathway, side by side.
+# Several classes give a grid: rows = pathways, columns = classes.
 LU <- c(
-  "cropland",
-  "pasture",
-  "otherland",
   "newforest"
 )
+# LU <- c("cropland", "pasture", "otherland", "newforest")
 
 
 # Optional fixed scale.
@@ -66,10 +82,15 @@ LU <- c(
 limits <- NULL
 
 
+# Main title above the maps (FALSE = only the pathway names are shown)
+show_title <- FALSE
+
+
 pathway_labels <- c(
   CurrentTrends        = "Current Trends",
   NationalCommitments  = "National Commitments",
-  GlobalSustainability = "Global Sustainability"
+  GlobalSustainability = "Global Sustainability",
+  MitigationOptions    = "Mitigation Options"
 )
 
 
@@ -77,12 +98,20 @@ pathway_labels <- c(
 # 2. Output folders
 # ------------------------------------------------------------
 
-country_dir <- here(country)
+# Run outputs are saved in Output/<country>/ (older runs: <country>/)
+country_dir_candidates <- c(
+  here("Output", country),
+  here(country)
+)
 
-if (!dir.exists(country_dir)) {
+country_dir <- country_dir_candidates[
+  dir.exists(country_dir_candidates)
+][1]
+
+if (is.na(country_dir)) {
   stop(
     "Country results folder not found:\n",
-    country_dir
+    paste(country_dir_candidates, collapse = "\n")
   )
 }
 
@@ -202,12 +231,32 @@ find_latest_run <- function(
 
 load_pathway_results <- function(pathway) {
   
-  run <- find_latest_run(
-    country = country,
-    pathway = pathway,
-    start_map_source = start_map_source,
-    country_dir = country_dir
-  )
+  if (!is.null(run_tags) && !is.na(run_tags[pathway])) {
+    
+    # Run selected by the user
+    run_tag  <- unname(run_tags[pathway])
+    luc_file <- file.path(
+      country_dir,
+      paste0(run_tag, "_downscaled_LUC.rds")
+    )
+    
+    if (!file.exists(luc_file)) {
+      stop("Run not found for ", pathway, ":\n", luc_file)
+    }
+    
+    message("\nSelected run for ", pathway, ":\n  ", run_tag)
+    run <- list(run_tag = run_tag, luc_file = luc_file)
+    
+  } else {
+    
+    # Most recent run
+    run <- find_latest_run(
+      country = country,
+      pathway = pathway,
+      start_map_source = start_map_source,
+      country_dir = country_dir
+    )
+  }
   
   
   run_tag <- run$run_tag
@@ -530,6 +579,13 @@ lu_labels <- c(
 # ------------------------------------------------------------
 # 14. Common colour limits
 # ------------------------------------------------------------
+#
+# If there are only gains (e.g. new forest), the scale goes from 0
+# (white) to the largest gain (green). Otherwise it is symmetric
+# around 0 (red = loss, green = gain).
+# ------------------------------------------------------------
+
+only_gains <- all(plot_df$value >= 0, na.rm = TRUE)
 
 if (is.null(limits)) {
   
@@ -541,11 +597,14 @@ if (is.null(limits)) {
   )
   
   
-  limits <- c(
-    -max_abs,
-    max_abs
-  )
+  limits <- if (only_gains) {
+    c(0, max_abs)
+  } else {
+    c(-max_abs, max_abs)
+  }
 }
+
+single_LU <- length(LU) == 1
 
 
 message(
@@ -577,33 +636,59 @@ p_LUC_comparison <- ggplot2::ggplot(
     )
   ) +
   
-  ggplot2::scale_fill_gradient2(
-    low = "#FF0000",
-    mid = "white",
-    high = "#00B300",
-    midpoint = 0,
-    limits = limits,
-    na.value = "grey90",
-    name = "1000 ha"
-  ) +
+  {
+    if (only_gains) {
+      ggplot2::scale_fill_gradient(
+        low = "white",
+        high = "#00B300",
+        limits = limits,
+        na.value = "grey90",
+        name = "1000 ha"
+      )
+    } else {
+      ggplot2::scale_fill_gradient2(
+        low = "#FF0000",
+        mid = "white",
+        high = "#00B300",
+        midpoint = 0,
+        limits = limits,
+        na.value = "grey90",
+        name = "1000 ha"
+      )
+    }
+  } +
   
   ggplot2::coord_equal(
     expand = FALSE
   ) +
   
-  ggplot2::facet_grid(
-    pathway ~ lu.to,
-    labeller = ggplot2::labeller(
-      lu.to = lu_labels
-    ),
-    switch = "y"
-  )+
+  {
+    if (single_LU) {
+      # One map per pathway, side by side
+      ggplot2::facet_wrap(
+        ~ pathway,
+        nrow = 1
+      )
+    } else {
+      ggplot2::facet_grid(
+        pathway ~ lu.to,
+        labeller = ggplot2::labeller(
+          lu.to = lu_labels
+        ),
+        switch = "y"
+      )
+    }
+  } +
   
   ggplot2::theme_void() +
   
   ggplot2::theme(
+    plot.background = ggplot2::element_rect(
+      fill = "white",
+      colour = NA
+    ),
     strip.text = ggplot2::element_text(
-      size = 10,
+      size = 12,
       face = "bold"
     ),
     strip.placement = "outside",
@@ -621,7 +706,8 @@ p_LUC_comparison <- ggplot2::ggplot(
     ),
     plot.title = ggplot2::element_text(
       size = 12,
-      face = "bold"
+      face = "bold",
+      margin = ggplot2::margin(b = 10)
     ),
     plot.subtitle = ggplot2::element_text(
       size = 10
@@ -679,6 +765,15 @@ p_LUC_comparison <- p_LUC_comparison +
     fill = NA,
     color = "grey60",
     linewidth = 0.3
+  ) +
+  
+  # Crop the maps to the national border, so no pixel is drawn
+  # beyond the white mask
+  ggplot2::coord_sf(
+    crs = raster_crs,
+    xlim = sf::st_bbox(border_use)[c("xmin", "xmax")],
+    ylim = sf::st_bbox(border_use)[c("ymin", "ymax")],
+    expand = FALSE
   )
 
 
@@ -686,13 +781,25 @@ p_LUC_comparison <- p_LUC_comparison +
 # 17. Add title
 # ------------------------------------------------------------
 
-p_LUC_comparison <- p_LUC_comparison +
+if (show_title) p_LUC_comparison <- p_LUC_comparison +
   
   ggplot2::labs(
-    title = paste0(
-      "Cumulative land-use gains and losses in ",
-      country_name, " ", start_year, "-", end_year
-    )
+    title = if (single_LU && LU == "newforest") {
+      paste0(
+        "Cumulative afforested area (new forest) in ",
+        country_name, ", ", start_year, "-", end_year
+      )
+    } else if (single_LU) {
+      paste0(
+        "Cumulative net change of ", LU, " in ",
+        country_name, ", ", start_year, "-", end_year
+      )
+    } else {
+      paste0(
+        "Cumulative land-use gains and losses in ",
+        country_name, " ", start_year, "-", end_year
+      )
+    }
   )
 
 
@@ -711,6 +818,7 @@ ggplot2::ggsave(
     country,
     paste0(
       "LUC_pathway_comparison_",
+      if (single_LU) paste0(LU, "_") else "",
       start_year,
       "_",
       end_year,
@@ -719,7 +827,7 @@ ggplot2::ggsave(
   ),
   plot = p_LUC_comparison,
   units = "in",
-  height = 5.5,
+  height = if (single_LU) 3.6 else 5.5,
   width = 9,
   dpi = 300
 )
@@ -736,6 +844,7 @@ saveRDS(
     country,
     paste0(
       "LUC_pathway_comparison_",
+      if (single_LU) paste0(LU, "_") else "",
       start_year,
       "_",
       end_year,
